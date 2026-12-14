@@ -247,6 +247,11 @@ class ConfigManager:
         return self._get_grouped("wake_interaction", "reply_even_not_questioned", True)
 
     @property
+    def quote_target_enabled(self) -> bool:
+        """是否启用 [#n] 引用编号（默认关闭）。"""
+        return bool(self._get_grouped("wake_interaction", "quote_target_enabled", False))
+
+    @property
     def block_unapproved_wake_non_command(self) -> bool:
         return self._get_grouped(
             "wake_interaction", "block_unapproved_wake_non_command", False
