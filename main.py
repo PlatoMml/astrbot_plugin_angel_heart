@@ -299,13 +299,42 @@ class AngelHeartPlugin(Star):
             if not completed_messages:
                 return
 
-            # 时间口径（有意设计，不是遗漏）：
-            # 1. 整条工具链以「事件完结瞬间」为基准时间，不回填中途真实发生时刻。
-            # 2. 链内用 +0.001 只保相对顺序，不表示真实间隔。
-            # 3. 请求体正确性不依赖这些时间；时间只服务 Ledger 排序与内部提示词展示。
-            # 4. 若改成工具调用的真实时间，并发用户消息可能插进 assistant/tool 中间，
-            #    把闭合链拆开。完结瞬间整块落账，就是为了保住闭合性。
-            base_timestamp = time.time()
+            # 时间口径：回复链的时间戳锚定到「本轮回答的那条消息」（锚点），
+            # 而不是完成时刻——账本按 timestamp 排序，排序正确性依赖回复紧跟锚点：
+            # 1. 若用完成时刻，生成期间新到的消息 B 会排到回复前面；之后按 B
+            #    截断上下文时会把这条回复切掉，模型以为还没答过，于是重复回复。
+            # 2. 锚点时间 + 0.0001×i 只保链内相对顺序、不表示真实间隔；整批连续，
+            #    不会被 B 插入，切片后按 timestamp 重排也不会弹回 B 后面。
+            # 3. 找不到锚点（被压缩收走、合成事件、cron 等）才回退到完成时刻。
+            anchor_id = ""
+            try:
+                anchor_id = str(
+                    event.get_extra("angelheart_debounce_end_message_id", "") or ""
+                )
+            except Exception:
+                anchor_id = ""
+            if not anchor_id:
+                try:
+                    anchor_id = str(
+                        getattr(event.message_obj, "message_id", "") or ""
+                    )
+                except Exception:
+                    anchor_id = ""
+
+            anchor_ts = 0.0
+            if anchor_id:
+                try:
+                    anchor_entry = (
+                        self.angel_context.conversation_ledger.find_message_by_source_id(
+                            chat_id, anchor_id
+                        )
+                    )
+                    if anchor_entry is not None:
+                        anchor_ts = float(anchor_entry.get("timestamp", 0.0) or 0.0)
+                except Exception as e:
+                    logger.debug(f"AngelHeart[{chat_id}]: 查找回复锚点失败: {e}")
+
+            base_timestamp = anchor_ts if anchor_ts > 0 else time.time()
             assistant_sender_id = "assistant"
             try:
                 assistant_sender_id = str(event.get_self_id())
@@ -316,7 +345,7 @@ class AngelHeartPlugin(Star):
             for index, message in enumerate(completed_messages):
                 ledger_message = serialize_agent_run_message(
                     message,
-                    timestamp=base_timestamp + index * 0.001,
+                    timestamp=base_timestamp + index * 0.0001,
                     assistant_sender_id=assistant_sender_id,
                 )
                 if ledger_message is None:

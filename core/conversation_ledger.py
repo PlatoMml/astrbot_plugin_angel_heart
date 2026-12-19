@@ -418,8 +418,9 @@ class ConversationLedger:
         同一批消息在单次锁内全部可见，避免完成事件的 assistant/tool 链
         被其他请求读成半截。
 
-        完成点工具链应整批传入：时间戳以完结瞬间为基准、链内仅微增保序。
-        不要按工具中途真实时间拆开写入，否则并发用户消息可能插进链中间。
+        完成点工具链应整批传入：时间戳锚定到它回答的那条消息、链内仅微增保序
+        （找不到锚点时回退完成时刻）。不要按工具中途真实时间拆开写入，否则并发
+        用户消息可能插进链中间。
         """
         if not messages:
             return
@@ -497,6 +498,26 @@ class ConversationLedger:
                 if message.get("quote_no") == quote_no:
                     return str(message.get("source_message_id", "") or "")
         return ""
+
+    def find_message_by_source_id(
+        self, chat_id: str, source_message_id: str
+    ) -> Optional[Dict]:
+        """按来源消息 ID 查账本条目（只读，返回浅拷贝）。
+
+        供回复入账时锚定时间戳：回复的逻辑位置必须紧跟它回答的那条用户消息，
+        不能被生成期间新到的消息插到前面。会话没有账本时返回 None，不创建账本。
+        """
+        source_message_id = str(source_message_id or "")
+        if not source_message_id:
+            return None
+        with self._get_chat_lock(chat_id):
+            ledger = self._ledgers.get(chat_id)
+            if not ledger:
+                return None
+            for message in ledger["messages"]:
+                if str(message.get("source_message_id", "") or "") == source_message_id:
+                    return dict(message)
+        return None
 
     def set_messages(self, chat_id: str, messages: List[Dict]):
         """
